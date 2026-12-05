@@ -27,12 +27,27 @@ const LOGIN_HTML = Buffer.from('PCFET0NUWVBFIGh0bWw+CjxodG1sIGxhbmc9ImVuIiBkYXRh
 fs.mkdirSync(REC_DIR, { recursive: true });
 fs.mkdirSync(COL_ROOT, { recursive: true });
 
-const USERS = {};
-RAW_USERS.split(';').forEach(seg => {
-  seg = seg.trim(); if (!seg) return;
-  const p = seg.split(':');
-  if (p.length >= 2) USERS[p[0]] = { pass: p[1], role: p[2] || 'dm', stores: (p[3] || '').split(',').map(function(s){ return s.trim(); }).filter(Boolean) };
-});
+const USERS_FILE = path.join(DATA_DIR, 'users.json');
+let USERS = {};
+function hashPass(p, salt) { return crypto.scryptSync(String(p), salt, 32).toString('hex'); }
+function saveUsers() { try { fs.writeFileSync(USERS_FILE, JSON.stringify(Object.values(USERS), null, 2)); } catch (e) {} }
+function loadUsers() {
+  try {
+    if (fs.existsSync(USERS_FILE)) {
+      const arr = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
+      if (Array.isArray(arr)) { USERS = {}; arr.forEach(function(u){ if (u && u.username) USERS[u.username] = u; }); }
+      return;
+    }
+  } catch (e) {}
+  RAW_USERS.split(';').forEach(function(seg){
+    seg = seg.trim(); if (!seg) return;
+    const p = seg.split(':'); if (p.length < 2) return;
+    const salt = crypto.randomBytes(8).toString('hex');
+    USERS[p[0]] = { username: p[0], role: p[2] || 'dm', stores: (p[3] || '').split(',').map(function(s){ return s.trim(); }).filter(Boolean), salt: salt, hash: hashPass(p[1], salt) };
+  });
+  saveUsers();
+}
+loadUsers();
 
 function send(res, status, body, type) {
   const buf = Buffer.isBuffer(body) ? body : Buffer.from(body == null ? '' : body);
@@ -58,7 +73,7 @@ function authUser(req) {
   const u = cred.slice(0, i), p = cred.slice(i + 1);
   if (anyUsers) {
     const rec = USERS[u];
-    if (rec && rec.pass === p) return { user: u, role: rec.role, stores: rec.stores };
+    if (rec && rec.hash && rec.salt && hashPass(p, rec.salt) === rec.hash) return { user: u, role: rec.role, stores: rec.stores || [] };
     return null;
   }
   if (u === USER && p === PASS) return { user: u, role: 'owner', stores: [] };
@@ -125,7 +140,7 @@ const server = http.createServer((req, res) => {
   let pathname = '/';
   try { pathname = new URL(req.url, 'http://localhost').pathname; } catch (e) {}
 
-  if (pathname === '/api/health') return sendJson(res, 200, { ok: true, version: '1.0', cloud: true, single: true, build: 'embed-28', ops: true });
+  if (pathname === '/api/health') return sendJson(res, 200, { ok: true, version: '1.0', cloud: true, single: true, build: 'embed-30', ops: true });
   if (pathname === '/login' || pathname === '/login.html') return send(res, 200, LOGIN_HTML, 'text/html; charset=utf-8');
 
   const me = authUser(req);
@@ -137,6 +152,44 @@ const server = http.createServer((req, res) => {
   const method = req.method;
 
   if (pathname === '/api/me') return sendJson(res, 200, me);
+
+  if (pathname === '/api/users') {
+    if (!me || me.role !== 'owner') return sendJson(res, 403, { error: 'owner only' });
+    if (method === 'GET') return sendJson(res, 200, Object.keys(USERS).map(function(k){ const u = USERS[k]; return { username: u.username, role: u.role, stores: u.stores || [] }; }));
+    if (method === 'POST') {
+      return readBody(req, function(body){
+        let b; try { b = JSON.parse(body || '{}'); } catch (e) { return sendJson(res, 400, { error: 'bad json' }); }
+        const username = String(b.username || '').trim();
+        const role = (b.role === 'owner' || b.role === 'gm' || b.role === 'dm') ? b.role : 'dm';
+        const stores = String(b.stores || '').split(',').map(function(s){ return s.trim(); }).filter(Boolean);
+        if (!/^[A-Za-z0-9._\-]{2,40}$/.test(username)) return sendJson(res, 400, { error: 'invalid username' });
+        const existing = USERS[username];
+        if (!existing && String(b.password || '').length < 6) return sendJson(res, 400, { error: 'password too short' });
+        if (existing) {
+          existing.role = role; existing.stores = stores;
+          if (b.password) { existing.salt = crypto.randomBytes(8).toString('hex'); existing.hash = hashPass(b.password, existing.salt); }
+          saveUsers(); return sendJson(res, 200, { ok: true });
+        }
+        const salt = crypto.randomBytes(8).toString('hex');
+        USERS[username] = { username: username, role: role, stores: stores, salt: salt, hash: hashPass(b.password, salt) };
+        saveUsers(); return sendJson(res, 200, { ok: true });
+      });
+    }
+    return sendJson(res, 405, { error: 'method not allowed' });
+  }
+
+  const um = pathname.match(/^\/api\/users\/([^\/]+)$/);
+  if (um) {
+    if (!me || me.role !== 'owner') return sendJson(res, 403, { error: 'owner only' });
+    const uname = decodeURIComponent(um[1]);
+    if (method === 'DELETE') {
+      if (uname === me.user) return sendJson(res, 400, { error: 'cannot delete yourself' });
+      const owners = Object.keys(USERS).filter(function(k){ return USERS[k].role === 'owner'; });
+      if (USERS[uname] && USERS[uname].role === 'owner' && owners.length <= 1) return sendJson(res, 400, { error: 'cannot delete last owner' });
+      delete USERS[uname]; saveUsers(); return sendJson(res, 200, { ok: true });
+    }
+    return sendJson(res, 405, { error: 'method not allowed' });
+  }
 
   if (pathname === '/api/info') {
     const urls = PUBLIC_URL ? [PUBLIC_URL.replace(/\/$/, '') + '/'] : [];
