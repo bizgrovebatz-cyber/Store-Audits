@@ -65,8 +65,10 @@ function authUser(req) {
   return null;
 }
 function canStore(me, store) {
-  if (me.role !== 'gm') return true;
-  return (me.stores || []).map(String).indexOf(String(store)) >= 0;
+  if (me.role === 'owner') return true;
+  const list = (me.stores || []).map(String);
+  if (!list.length) return true;
+  return list.indexOf(String(store)) >= 0;
 }
 
 function readBody(req, cb) {
@@ -123,7 +125,7 @@ const server = http.createServer((req, res) => {
   let pathname = '/';
   try { pathname = new URL(req.url, 'http://localhost').pathname; } catch (e) {}
 
-  if (pathname === '/api/health') return sendJson(res, 200, { ok: true, version: '1.0', cloud: true, single: true, build: 'embed-26', ops: true });
+  if (pathname === '/api/health') return sendJson(res, 200, { ok: true, version: '1.0', cloud: true, single: true, build: 'embed-27', ops: true });
   if (pathname === '/login' || pathname === '/login.html') return send(res, 200, LOGIN_HTML, 'text/html; charset=utf-8');
 
   const me = authUser(req);
