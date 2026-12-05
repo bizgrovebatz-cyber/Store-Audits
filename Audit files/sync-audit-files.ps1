@@ -24,6 +24,15 @@ function Find-Git {
   return $null
 }
 
+function Find-RepoRoot($start) {
+  $d = Get-Item $start
+  while ($d) {
+    if (Test-Path (Join-Path $d.FullName '.git')) { return $d.FullName }
+    $d = $d.Parent
+  }
+  return $null
+}
+
 Write-Host ''
 Write-Host '  Syncing latest app files...' -ForegroundColor Cyan
 $missing = 0
@@ -46,42 +55,38 @@ try {
 Write-Host ''
 Write-Host ('  Files synced. Build = ' + $build) -ForegroundColor Green
 
-# ---------- git ----------
 $git = Find-Git
 if (-not $git) {
   Write-Host '  Git not found. Install Git or GitHub Desktop to enable auto-push.' -ForegroundColor Yellow
   exit
 }
 
-if (-not (Test-Path (Join-Path $dst '.git'))) {
+$repo = Find-RepoRoot $dst
+if (-not $repo) {
   Write-Host ''
-  Write-Host '  This folder is not a git repository yet, so it cannot push.' -ForegroundColor Yellow
-  Write-Host '  One-time setup:' -ForegroundColor Cyan
-  Write-Host '    1. Open GitHub Desktop'
-  Write-Host '    2. File > Add Local Repository > choose this folder'
-  Write-Host '    3. Click "Publish repository" (or connect it to your existing repo)'
-  Write-Host '    4. Run this sync again - it will commit and push automatically.'
-  Write-Host ''
+  Write-Host '  No git repository found above this folder.' -ForegroundColor Yellow
+  Write-Host '  Open GitHub Desktop > Add Local Repository, then run this again.'
   exit
 }
 
-Write-Host ''
-Write-Host '  Committing and pushing...' -ForegroundColor Cyan
-& $git -C $dst add -A
-$changes = & $git -C $dst status --porcelain
+Write-Host ('  Repo: ' + $repo)
+
+& $git -C $repo add -A
+$changes = & $git -C $repo status --porcelain
 if ($changes) {
   $msg = 'Sync app files — ' + $build + ' — ' + (Get-Date -Format 'yyyy-MM-dd HH:mm')
-  & $git -C $dst -c user.name='DM Audit Sync' -c user.email='dm-audit@local' commit -m $msg
+  & $git -C $repo commit -m $msg
   if ($LASTEXITCODE -eq 0) { Write-Host '   committed' -ForegroundColor Green }
 } else {
   Write-Host '   no file changes to commit'
 }
 
-& $git -C $dst push -u origin HEAD
+Write-Host '   pushing...'
+& $git -C $repo push -u origin HEAD
 if ($LASTEXITCODE -eq 0) {
   Write-Host '   pushed to GitHub — Render will auto-deploy.' -ForegroundColor Green
 } else {
-  Write-Host '   push failed. Open GitHub Desktop once to sign in / authenticate, then run again.' -ForegroundColor Yellow
+  Write-Host '   push failed. Sign in when Windows/GitHub prompts, then run this sync again.' -ForegroundColor Yellow
 }
 
 Write-Host ''
